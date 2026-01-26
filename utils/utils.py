@@ -52,6 +52,8 @@ def generate_views(num_views, radius=2, fov=40, offset=(0, 0)):
     radius = [radius] * num_views
     fov = [40 / 180 * np.pi] * num_views  # 弧度转度
 
-    views = [{'yaw': y, 'pitch': p, 'radius': r, 'fov': f}
+    # views = [{'yaw': y, 'pitch': p, 'radius': r, 'fov': f}
+    #          for y, p, r, f in zip(yaws, pitchs, radius, fov)]
+    views = [{'azim': y, 'elev': p, 'radius': r, 'fov': f}
              for y, p, r, f in zip(yaws, pitchs, radius, fov)]
     return views

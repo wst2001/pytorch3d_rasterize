@@ -77,7 +77,13 @@ class PointCloudRender(torch.nn.Module):
 		with open(os.path.join(self.image_dir, "transforms.json"), 'w') as f:
 			import json
 			json.dump(to_export, f, indent=4)
-		
+	
+	def update_cameras(self):
+		offset = (np.random.rand(), np.random.rand())
+		views = generate_views(self.num_views, radius=self.camera_dist, fov=40, offset=offset)
+		self.elevation = [view['elev'] for view in views]
+		self.azim_angle = [view['azim'] for view in views]
+		self.cameras = self.get_cameras(self.elevation, self.azim_angle)
 
 	def get_cameras(self, elevation, azim_angle):
 	   	# Initialize the camera with camera distance, elevation, azimuth angle,
@@ -317,6 +323,7 @@ class PointCloudRender(torch.nn.Module):
 			np.savez(filename_npy, points=points)	
 
 	def forward(self, batch):
+		self.update_cameras()
 		# TODO: render by a batch
 		for data in batch:
 			mesh, uid, valid = data["mesh"], data["uid"], data["valid"]
