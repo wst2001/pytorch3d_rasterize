@@ -18,6 +18,8 @@ from pytorch3d.renderer.opengl import MeshRasterizerOpenGL
 from pytorch3d.ops.interp_face_attrs import interpolate_face_attributes
 from pytorch3d.renderer.mesh.rasterizer import Fragments
 
+from utils.utils import generate_views
+
 class PointCloudRender(torch.nn.Module):
 	def __init__(self, args, image_size=600, camera_dist=3, output_dir="data/Objaverse",  device="cuda") -> None:
 		super().__init__()
@@ -38,6 +40,7 @@ class PointCloudRender(torch.nn.Module):
 			self.cameras_list = []
 			for elev, azim in zip(self.elevation, self.azim_angle):
 				self.cameras_list.append(self.get_cameras([elev], [azim]))
+		self.fov = 40.0 / 180.0 * np.pi  # in radian
 		self.cameras = self.get_cameras(self.elevation, self.azim_angle)
 		self.rasterizer = None
 		self.full_transform = None
@@ -51,6 +54,30 @@ class PointCloudRender(torch.nn.Module):
 			output_dir_list.append(self.pointcloud_dir)
 		for dir in output_dir_list:
 			os.makedirs(dir, exist_ok=True)
+	
+	def export_camera_transforms(self):
+		R, T = look_at_view_transform(dist=self.camera_dist, elev=self.elevation, azim=self.azim_angle, device=self.device)
+		R_c2w= R.transpose(1, 2)
+		T_c2w = -torch.bmm(R_c2w, T.unsqueeze(-1)).squeeze(-1)
+		to_export = {"frames": []}
+		for i in range(self.num_views):
+			transform_matrix = torch.eye(4)
+			transform_matrix[:3, :3] = R_c2w[i]
+			transform_matrix[:3, 3] = T_c2w[i]
+			frame = {
+				"file_path": f"{i:03d}.png",
+				"transform_matrix": transform_matrix.cpu().numpy(),
+				"camera_angle_x": self.fov,
+				'depth': {
+					'min': 1.1339745962155614,
+					'max': 2.8660254037844384
+				}
+			}
+			to_export["frames"].append(frame)
+		with open(os.path.join(self.image_dir, "transforms.json"), 'w') as f:
+			import json
+			json.dump(to_export, f, indent=4)
+		
 
 	def get_cameras(self, elevation, azim_angle):
 	   	# Initialize the camera with camera distance, elevation, azimuth angle,
@@ -58,7 +85,11 @@ class PointCloudRender(torch.nn.Module):
 		scale = 1.2
 		R, T = look_at_view_transform(dist=self.camera_dist, elev=elevation, azim=azim_angle, device=self.device)
 		if self.args.camera_mode == "Perspective":
-			cameras = FoVPerspectiveCameras(R=R, T=T, device=self.device)
+			# cameras = FoVPerspectiveCameras(R=R, T=T, device=self.device)
+			cameras = FoVPerspectiveCameras(
+				R=R, T=T, device=self.device,
+				fov=self.fov,
+			)
 		elif self.args.camera_mode == "Orthographic":
 			cameras = FoVOrthographicCameras(
 				R=R, T = T, device=self.device,
@@ -123,7 +154,12 @@ class PointCloudRender(torch.nn.Module):
 		alpha = torch.zeros(images.shape[:3], device=images.device).unsqueeze(-1)
 		alpha[valid] = 1.0
 		images = torch.cat([images, alpha], dim=-1)
-
+		depth_img = fragments.zbuf[:, :, :, 0]
+		depth_img[valid.logical_not()] = 1.0
+		d_min = 1.1339745962155614
+        d_max = 2.8660254037844384
+		depth_img[valid] = (depth_img[valid] - d_min) / (d_max - d_min)
+		depth_img = (depth_img * 65535.0).to(torch.uint8).cpu().numpy()
 
 		images = (images * 255.0).to(torch.uint8).cpu().numpy()
 		save_dir = os.path.join(self.image_dir, uid)
@@ -132,7 +168,11 @@ class PointCloudRender(torch.nn.Module):
 		for i in range(self.num_views):
 			elev = self.elevation[i]
 			azim = self.azim_angle[i]
-			filename_png = os.path.join(save_dir, f"elev{int(elev)}_azim{int(azim)}.png")
+			# filename_png = os.path.join(save_dir, f"elev{int(elev)}_azim{int(azim)}.png")
+			filename_png = os.path.join(save_dir, f"{i:03d}.png")
+			filename_depth = os.path.join(save_dir, f"{i:03d}_depth.png")
+			depth_im = Image.fromarray(depth_img[i, ...])
+			depth_im.save(filename_depth)
 			im = Image.fromarray(images[i, ...], mode="RGBA")
 			im.save(filename_png)
 
@@ -170,20 +210,29 @@ class PointCloudRender(torch.nn.Module):
 
 		P = pixel_coords.shape[0]
 		random_indices = torch.randint(0, P, size=(self.num_points, ), device=pixel_coords_in_camera.device)
-		points = pixel_coords[random_indices]
-		normals = pixel_normals[random_indices]
+		# points = pixel_coords[random_indices]
+		# normals = pixel_normals[random_indices]
+		points = pixel_coords
+		normals = pixel_normals
 		normals = normals / torch.norm(normals, p=2, dim=1, keepdim=True)
-		colors = pixel_colors[random_indices]
+		# colors = pixel_colors[random_indices]
+		colors = pixel_colors
 
 		# normal directions
 		camera_centers = self.cameras.get_camera_center().to(pixel_coords_in_camera.device)
-		camera_centers = camera_centers[valid_v][random_indices]
+		# camera_centers = camera_centers[valid_v][random_indices]
+		camera_centers = camera_centers[valid_v]
 		camera_vectors =  camera_centers - points
 		normals_negative = torch.sum(camera_vectors * normals, dim=1) < 0.0
 		normals[normals_negative] = -1.0 * normals[normals_negative]
+		if "normal" in self.args.save_file_type:
+			self.gen_normal_img(fragments, normals, uid)
+		points = points[random_indices]
+		normals = normals[random_indices]
+		colors = colors[random_indices]
 
 		# dilate points
-		points = points + self.args.points_dilate * normals
+		# points = points + self.args.points_dilate * normals
 
 		points = points.cpu().numpy()
 		normals = normals.cpu().numpy()
@@ -204,9 +253,28 @@ class PointCloudRender(torch.nn.Module):
 		if "data" in self.args.save_file_type:
 			# print(filename_npy, flush=True)
 			np.savez(filename_npy, points=points.astype(np.float16), normals=normals.astype(np.float16), colors=colors.astype(np.float16))
-		if "normal" in self.args.save_file_type:
-			self.visualize_points_and_normals(points, normals, uid)
+		# if "normal" in self.args.save_file_type:
+		# 	# self.visualize_points_and_normals(points, normals, uid)
+		# 	self.gen_normal_img(fragments, pixel_normals, uid)
 	
+	def gen_normal_img(self, fragments, pixel_normals, uid):
+		valid = fragments.pix_to_face[:, :, :, 0] != -1
+		normals = torch.zeros((fragments.pix_to_face.shape[0], self.image_size, self.image_size, 3), device=self.device)
+		normals[valid] = pixel_normals[valid]
+		normals = (normals + 1.0) / 2.0
+		normals[valid.logical_not(), :] = 1.0
+		normals = (normals * 255.0).to(torch.uint8).cpu().numpy()
+		save_dir = os.path.join(self.image_dir, uid)
+		os.makedirs(save_dir, exist_ok=True)
+		# print("Saved normal image as " + str(save_dir), flush=True)
+		for i in range(self.num_views):
+			elev = self.elevation[i]
+			azim = self.azim_angle[i]
+			# filename_png = os.path.join(save_dir, f"elev{int(elev)}_azim{int(azim)}_normal.png")
+			filename_png = os.path.join(save_dir, f"{i:03d}_normal.png")
+			im = Image.fromarray(normals[i, ...], mode="RGB")
+			im.save(filename_png)
+
 	def visualize_points_and_normals(self, points, normals, uid):
 		cameras = self.cameras.get_camera_center().cpu().numpy()
 		points_with_normals = np.concatenate([points + 0.01 * normals, points, cameras], axis=0)
