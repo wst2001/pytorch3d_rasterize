@@ -14,5 +14,6 @@ from .textures import (  # DEPRECATED
     TexturesVertex,
 )
 
+from .rasterizer import MeshRasterizer
 
 __all__ = [k for k in globals().keys() if not k.startswith("_")]

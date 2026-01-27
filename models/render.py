@@ -14,7 +14,8 @@ from pytorch3d.renderer import (
 	FoVOrthographicCameras,
 	RasterizationSettings,
 )
-from pytorch3d.renderer.opengl import MeshRasterizerOpenGL
+# from pytorch3d.renderer.opengl import MeshRasterizerOpenGL
+from pytorch3d.renderer import MeshRasterizer
 from pytorch3d.ops.interp_face_attrs import interpolate_face_attributes
 from pytorch3d.renderer.mesh.rasterizer import Fragments
 
@@ -33,6 +34,7 @@ class PointCloudRender(torch.nn.Module):
 		self.num_points = args.num_points
 		self.device = device
 		self.error_count = 0
+		self.fov = 40.0 / 180.0 * np.pi  # in radian
 
 		# self.elevation = self.elevation * self.batch_size
 		# self.azim_angle = self.azim_angle * self.batch_size
@@ -40,7 +42,6 @@ class PointCloudRender(torch.nn.Module):
 			self.cameras_list = []
 			for elev, azim in zip(self.elevation, self.azim_angle):
 				self.cameras_list.append(self.get_cameras([elev], [azim]))
-		self.fov = 40.0 / 180.0 * np.pi  # in radian
 		self.cameras = self.get_cameras(self.elevation, self.azim_angle)
 		self.rasterizer = None
 		self.full_transform = None
@@ -131,7 +132,11 @@ class PointCloudRender(torch.nn.Module):
 			# max_faces_per_bin=self.get_max_faces_per_bin(meshes),
 		)
 		# Initialize rasterizer by using a MeshRasterizer class
-		rasterizer = MeshRasterizerOpenGL(
+		# rasterizer = MeshRasterizerOpenGL(
+		# 	cameras=cameras,
+		# 	raster_settings=raster_settings
+		# )
+		rasterizer = MeshRasterizer(
 			cameras=cameras,
 			raster_settings=raster_settings
 		)
@@ -163,7 +168,7 @@ class PointCloudRender(torch.nn.Module):
 		depth_img = fragments.zbuf[:, :, :, 0]
 		depth_img[valid.logical_not()] = 1.0
 		d_min = 1.1339745962155614
-        d_max = 2.8660254037844384
+		d_max = 2.8660254037844384
 		depth_img[valid] = (depth_img[valid] - d_min) / (d_max - d_min)
 		depth_img = (depth_img * 65535.0).to(torch.uint8).cpu().numpy()
 
@@ -191,18 +196,25 @@ class PointCloudRender(torch.nn.Module):
 			fragments.pix_to_face, fragments.bary_coords, faces_verts
 		)
 
-		faces_normals = meshes._faces_normals_packed
+		# faces_normals = meshes._faces_normals_packed
+		# faces_vertices = verts[faces]  # (F, 3, 3)
+		fragments_faces_vertices = faces_verts[fragments.pix_to_face[..., 0]]  # (N, H, W, 3, 3)
+		fragments_v0 = fragments_faces_vertices[:, :, :, 1] - fragments_faces_vertices[:, :, :, 0]  # (N, H, W, 3)
+		fragments_v1 = fragments_faces_vertices[:, :, :, 2] - fragments_faces_vertices[:, :, :, 0]  # (N, H, W, 3)
+		pixel_normals = torch.cross(fragments_v0, fragments_v1, dim=-1)
+		pixel_normals = torch.nn.functional.normalize(pixel_normals, p=2.0, dim=-1)
+		# print(meshes._faces_normals_packed)
 		pixel_valid = fragments.pix_to_face != -1
-		pixel_normals = faces_normals[fragments.pix_to_face]
-		pixel_normals[pixel_valid.logical_not()] = 0
+		# pixel_normals = faces_normals[fragments.pix_to_face]
+		pixel_normals[pixel_valid[..., 0].logical_not()] = 0
 		return pixel_coords_in_camera, pixel_normals
 
 	def gen_pointcloud(self, fragments, pixel_coords_in_camera, pixel_normals, texels, uid):
 		valid_v, valid_x, valid_y = torch.where(fragments.pix_to_face[:, :, :, 0] != -1)
 		if valid_v.shape[0] == 0:
 			raise Exception("Empty mesh.")
-		pixel_coords = pixel_coords_in_camera[valid_v, valid_x, valid_y, 0] # (P, 3)
-		pixel_normals = pixel_normals[valid_v, valid_x, valid_y, 0]	# (P, 3)
+		pixel_coords = pixel_coords_in_camera[valid_v, valid_x, valid_y] # (P, 3)
+		pixel_normals = pixel_normals[valid_v, valid_x, valid_y]	# (P, 3)
 		
 		pixel_colors = texels[valid_v, valid_x, valid_y, :]	# (P, 3)
 
@@ -218,7 +230,7 @@ class PointCloudRender(torch.nn.Module):
 		random_indices = torch.randint(0, P, size=(self.num_points, ), device=pixel_coords_in_camera.device)
 		# points = pixel_coords[random_indices]
 		# normals = pixel_normals[random_indices]
-		points = pixel_coords
+		points = pixel_coords.squeeze(1)
 		normals = pixel_normals
 		normals = normals / torch.norm(normals, p=2, dim=1, keepdim=True)
 		# colors = pixel_colors[random_indices]
@@ -266,7 +278,7 @@ class PointCloudRender(torch.nn.Module):
 	def gen_normal_img(self, fragments, pixel_normals, uid):
 		valid = fragments.pix_to_face[:, :, :, 0] != -1
 		normals = torch.zeros((fragments.pix_to_face.shape[0], self.image_size, self.image_size, 3), device=self.device)
-		normals[valid] = pixel_normals[valid]
+		normals[valid] = pixel_normals
 		normals = (normals + 1.0) / 2.0
 		normals[valid.logical_not(), :] = 1.0
 		normals = (normals * 255.0).to(torch.uint8).cpu().numpy()
@@ -312,7 +324,6 @@ class PointCloudRender(torch.nn.Module):
 
 		pointcloud = trimesh.points.PointCloud(vertices=points)
 		save_dir = os.path.join(self.interior_dir, uid)
-		# print("Saved interior pointcloud as " + str(save_dir), flush=True)
 		os.makedirs(save_dir, exist_ok=True)
 		filename_ply = os.path.join(save_dir, "interior.ply")
 		filename_npy = os.path.join(save_dir, "interior.npz")

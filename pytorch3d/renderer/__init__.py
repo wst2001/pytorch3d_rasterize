@@ -29,6 +29,7 @@ from .mesh import (
     TexturesAtlas,
     TexturesUV,
     TexturesVertex,
+    MeshRasterizer,
 )
 
 
