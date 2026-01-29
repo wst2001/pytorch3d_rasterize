@@ -1,14 +1,14 @@
 export CUDA_VISIBLE_DEVICES=4,5,6,7
 N_GPUS=4
 output_dir=data/ShapeNet
-input_dir=/mnt/sdc/weist/data/ShapeNet/
+input_dir=data/ShapeNet/
 log_dir=logs
 
 # torchrun \
 # --rdzv_endpoint localhost:26500 \
 # --nproc_per_node=${N_GPUS} \
 
-sudo /home/wangjh/anaconda3/envs/pt3d/bin/python \
+python \
 main.py \
 --dataset "ShapeNet" \
 --shapenet_mesh_dir ${input_dir}/ShapeNetCore.v1 \

@@ -211,7 +211,7 @@ class PointCloudRender(torch.nn.Module):
 			fragments.pix_to_face, fragments.bary_coords, faces_verts
 		)
 
-		faces_normals = meshes._faces_normals_packed
+		faces_normals = meshes.faces_normals_packed()
 		pixel_valid = fragments.pix_to_face != -1
 		pixel_normals = faces_normals[fragments.pix_to_face]
 		# print(pixel_normals.shape)
